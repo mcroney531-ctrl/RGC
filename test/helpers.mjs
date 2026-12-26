@@ -12,7 +12,7 @@ process.env.KEEPER_COMMISSIONER_TOKEN = TOKEN;
 
 const realFetch = globalThis.fetch;
 
-// A small made-up league. Ann drafted 11 and 12, got 13 in a trade, traded 14
+// A small made-up league. Ann has had 11 and 12 all along, got 13 in a trade, traded 14
 // away and got it back on waivers. Bob owns 21, 22 and, from this season, a
 // traded 23.
 export function league() {
@@ -21,11 +21,8 @@ export function league() {
     [`/league/${LEAGUE}/rosters`]: [{ roster_id: 1, owner_id: ANN, players: ['11', '12', '13', '14', 'PHI'] }, { roster_id: 2, owner_id: BOB, players: ['21', '22', '23'] }],
     [`/league/${LEAGUE}/users`]: [{ user_id: ANN, display_name: 'ann', metadata: { team_name: 'Team Ann' } }, { user_id: BOB, display_name: 'bob' }],
     [`/league/${LEAGUE}/transactions/1`]: [tx('trade', '23', 2, 1, 900)],
-    [`/league/${LEAGUE}/drafts`]: [],
     // Roster numbers are swapped last season, as Sleeper allows.
     [`/league/${HISTORY}/rosters`]: [{ roster_id: 2, owner_id: ANN }, { roster_id: 1, owner_id: BOB }],
-    [`/league/${HISTORY}/drafts`]: [{ draft_id: '7' }],
-    '/draft/7/picks': [{ player_id: '11', picked_by: ANN, round: 1, pick_no: 1 }, { player_id: '12', picked_by: '', roster_id: 2, round: 2, pick_no: 3 }, { player_id: '14', picked_by: ANN, round: 3, pick_no: 5 }],
     [`/league/${HISTORY}/transactions/3`]: [tx('trade', '13', 2, 1, 300), tx('trade', '14', 1, 2, 310), tx('trade', '11', 2, 1, 320, 'failed')],
     [`/league/${HISTORY}/transactions/5`]: [tx('waiver', '14', 2, null, 500)]
   };
@@ -33,7 +30,7 @@ export function league() {
 
 export async function setup() {
   const blobs = await startBlobServer();
-  const sleeper = { data: league(), calls: 0, down: null, hold: null };
+  const sleeper = { data: league(), calls: 0, down: null, reply: null, hold: null };
   globalThis.fetch = async (url, options) => {
     const u = String(url);
     if (!u.startsWith('https://api.sleeper.app/v1')) return realFetch(url, options);
@@ -41,6 +38,8 @@ export async function setup() {
     const path = u.slice('https://api.sleeper.app/v1'.length);
     if (sleeper.hold) await sleeper.hold;
     if (sleeper.down && sleeper.down(path)) return new Response('down', { status: 503 });
+    if (sleeper.reply) { const r = sleeper.reply(path); if (r) return r; }
+    if (!Object.hasOwn(sleeper.data, path) && path.includes('/transactions/')) return Response.json([]); // a week with no moves
     return Object.hasOwn(sleeper.data, path) ? Response.json(sleeper.data[path]) : new Response('null', { status: 404 });
   };
   // What Netlify passes to the live deploy. Tests change it to act as a preview.

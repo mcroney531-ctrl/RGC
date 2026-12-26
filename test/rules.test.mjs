@@ -33,6 +33,67 @@ test('a Sleeper outage stops the submission instead of skipping the rule', async
   assert.deepEqual(a.saved().picks, {});
 });
 
+// 13 was traded, 11 wasn't. Neither may be accepted on an answer we can't trust.
+const good = { type: 'waiver', status: 'complete', status_updated: 5, adds: { 99: 1 }, drops: null };
+const badAnswers = {
+  'missing (404)': () => new Response('null', { status: 404 }), 'bad request (400)': () => new Response('[]', { status: 400 }),
+  'rate limited': () => new Response('[]', { status: 429 }), 'null': () => Response.json(null), 'an object': () => Response.json({}), 'an error object': () => Response.json({ error: 'x' }),
+  'text': () => Response.json('[]'), 'a number': () => Response.json(0), 'a web page': () => new Response('<html>'), 'empty body': () => new Response(''), 'cut off': () => new Response('[{"type":"trade"'),
+  'a null entry': () => Response.json([null]), 'a list entry': () => Response.json([[]])
+};
+const badMoves = {
+  'no type': { type: undefined }, 'no status': { status: undefined }, 'adds missing': { adds: undefined }, 'adds a list': { adds: ['99'] }, 'adds to nobody': { adds: { 99: null } },
+  'adds to an unknown roster': { adds: { 99: 77 } }, 'no time': { status_updated: undefined }, 'time not a number': { status_updated: 'soon' }
+};
+
+test('missing or malformed Sleeper answers stop submissions and approvals', async (t) => {
+  const a = await app(t);
+  t.mock.method(console, 'error', () => {});
+  const real = globalThis.setTimeout;
+  t.mock.method(globalThis, 'setTimeout', (fn, ms, ...x) => real(fn, ms === 300 ? 0 : ms, ...x)); // the pause before the retry
+  const codes = await a.codes();
+  const pick = (await a.submit(ANN, ['11'], codes[ANN])).body;
+  const saved = JSON.stringify(a.saved());
+
+  const refused = async (path, answer, name) => {
+    a.sleeper.reply = (p) => p === path ? answer() : null;
+    for (const id of ['11', '13']) assert.equal((await a.submit(ANN, [id], codes[ANN])).status, 502, `${path} ${name}`);
+    assert.equal((await a.admin('review', { ownerId: ANN, decision: 'approve', revision: pick.revision })).status, 502, `${path} ${name}`);
+    a.sleeper.reply = null;
+  };
+  const lists = [`/league/${HISTORY}/transactions/3`, `/league/${HISTORY}/transactions/0`, `/league/${LEAGUE}/transactions/18`, `/league/${HISTORY}/rosters`, `/league/${LEAGUE}/rosters`, `/league/${LEAGUE}/users`];
+  for (const path of lists) for (const [name, answer] of Object.entries(badAnswers)) await refused(path, answer, name);
+  for (const [name, change] of Object.entries(badMoves)) await refused(lists[0], () => Response.json([{ ...good, ...change }]), name);
+  for (const league of [HISTORY, LEAGUE]) {
+    await refused(`/league/${league}/rosters`, () => Response.json([]), 'no rosters');
+    for (const change of [{ owner_id: undefined }, { owner_id: {} }, { roster_id: undefined }]) await refused(`/league/${league}/rosters`, () => Response.json([{ roster_id: 1, owner_id: ANN, players: ['11', '13'], ...change }]), JSON.stringify(change));
+  }
+  assert.equal(JSON.stringify(a.saved()), saved, 'nothing was changed');
+  assert.equal((await a.submit(ANN, ['11'], codes[ANN])).status, 200);
+});
+
+test('a season with no moves at all is fine', async (t) => {
+  const a = await app(t);
+  const codes = await a.codes();
+  a.sleeper.reply = (p) => p.includes('/transactions/') ? Response.json([]) : null;
+  assert.equal((await a.submit(ANN, ['11', '13'], codes[ANN])).status, 200);
+});
+
+test('other leagues: no last season is accepted only when Sleeper says so', async (t) => {
+  const a = await app(t);
+  t.mock.method(console, 'error', () => {});
+  const other = '555';
+  a.sleeper.data[`/league/${other}/rosters`] = [{ roster_id: 1, owner_id: ANN, players: ['11', '13'] }, { roster_id: 2, owner_id: null, players: null }];
+  a.sleeper.data[`/league/${other}/users`] = [];
+  const code = (await a.admin('issue-codes', { leagueId: other, ownerIds: [ANN] })).body.issued[ANN];
+  const submit = async (league) => { a.sleeper.data[`/league/${other}`] = league; return (await a.submit(ANN, ['13'], code, { leagueId: other })).status; };
+  for (const none of [null, '', '0']) assert.equal(await submit({ league_id: other, previous_league_id: none }), 200);
+  assert.equal(await submit({ league_id: other, previous_league_id: HISTORY }), 400, 'the trade last season counts');
+  for (const bad of [{ league_id: other }, { league_id: other, previous_league_id: 'x' }, { league_id: other, previous_league_id: {} }, { league_id: '556', previous_league_id: null }, null, []]) {
+    assert.equal(await submit(bad), 502, JSON.stringify(bad));
+  }
+});
+
 test('approval checks the rule again', async (t) => {
   const a = await app(t);
   const codes = await a.codes();
