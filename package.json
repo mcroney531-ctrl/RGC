@@ -4,5 +4,8 @@
   "description": "Backend functions for Keeper Tracker's keeper-picks feature (Netlify Functions + Netlify Blobs).",
   "dependencies": {
     "@netlify/blobs": "^10.7.10"
+  },
+  "scripts": {
+    "test": "node --test \"test/*.test.mjs\""
   }
 }

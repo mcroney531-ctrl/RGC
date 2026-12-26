@@ -1,2 +1,2 @@
-/api/*  /.netlify/functions/:splat  200
-/*      /index.html                200
+/api/*  /index.html  404
+/*      /index.html  200
