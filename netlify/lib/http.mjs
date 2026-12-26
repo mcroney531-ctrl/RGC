@@ -1,3 +1,6 @@
+import { logFailure } from './log.mjs';
+
+// Its message is shown to the caller, so it must always be fixed text.
 export class HttpError extends Error {
   constructor(status, message, extra) {
     super(message);
@@ -13,8 +16,7 @@ export function json(status, body) {
   });
 }
 
-// Runs a handler and turns errors into JSON. Unexpected errors are logged
-// without the request, so codes and tokens never reach the logs.
+// Runs a handler and turns errors into JSON. Unexpected ones get a plain 500.
 export function handle(method, fn) {
   return async (req, context) => {
     try {
@@ -22,7 +24,7 @@ export function handle(method, fn) {
       return json(200, await fn(req, context));
     } catch (e) {
       if (e instanceof HttpError) return json(e.status, { error: e.message, ...e.extra });
-      console.error('Unexpected error:', e && e.name, e && e.message);
+      logFailure('request_failed', e);
       return json(500, { error: 'Something went wrong. Please try again.' });
     }
   };

@@ -2,19 +2,28 @@ import { randomUUID } from 'node:crypto';
 import { getStore } from '@netlify/blobs';
 import { HttpError } from './http.mjs';
 
-export const PICKS_STORE = 'keeper-picks-v2';
-export const CODES_STORE = 'keeper-codes-v2';
-export const OLD_PICKS_STORE = 'keeper-picks'; // before manager codes; read only, for the one-time import
+// One record per league holds the deadline, picks and manager code hashes.
+// They share a record so that one conditional write covers all of them: a pick
+// can't be saved with a code that was replaced in the meantime.
+const LEAGUES_STORE = 'keeper-picks-v2';
+const OLD_PICKS_STORE = 'keeper-picks'; // before manager codes; only read, for the one-time import
 const HISTORY_LIMIT = 10;
 const TIME_LIMIT_MS = 15000;
 
-// Site stores are shared by every deploy, so only the site's main address uses
-// the live ones. Previews and old deploys of this version get separate data.
-export function openStore(name, req, context) {
-  const main = context && context.site && context.site.url;
-  const live = !!main && new URL(req.url).host === new URL(main).host;
-  return getStore({ name: live ? name : name + '-preview', consistency: 'strong' });
+// Every store is opened here. A site's stores are shared by all its deploys, so
+// anything but the live one is refused: Netlify must say this deploy is the
+// published production one, and the request must be for the site's own address.
+// This keeps honest copies apart; it can't stop a preview running different
+// code. Test on a separate Netlify site, which has separate storage.
+function openStore(name, req, context) {
+  const { deploy, site } = context || {};
+  const live = !!deploy && deploy.context === 'production' && deploy.published === true
+    && !!site && !!site.url && new URL(req.url).host === new URL(site.url).host;
+  if (!live) throw new HttpError(403, 'This copy of the app isn’t the live one, so it has no picks.');
+  return getStore({ name, consistency: 'strong' });
 }
+export const openLeagues = (req, context) => openStore(LEAGUES_STORE, req, context);
+export const openOldPicks = (req, context) => openStore(OLD_PICKS_STORE, req, context);
 
 export const leagueKey = (leagueId) => 'league-' + leagueId;
 
@@ -64,7 +73,8 @@ export function withHistory(entry) {
   return [...(entry.history || []), { playerIds, status, submittedAt, reviewedAt: reviewedAt || null }].slice(-HISTORY_LIMIT);
 }
 
-// What anyone may see: current picks and status, never earlier submissions.
+// What anyone may see: current picks and status, never earlier submissions or
+// anything about codes.
 // `revision` identifies one submission, so an approval can name exactly what
 // the commissioner was looking at.
 export function publicEntry(entry) {

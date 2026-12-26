@@ -1,4 +1,5 @@
 import { HttpError } from './http.mjs';
+import { logFailure } from './log.mjs';
 
 const SLEEPER = 'https://api.sleeper.app/v1';
 const WEEKS = Array.from({ length: 19 }, (_, i) => i); // 0 (preseason) through 18
@@ -19,7 +20,7 @@ async function sleeper(path) {
       return await res.json();
     } catch (e) {
       if (attempt >= 1) {
-        console.error('Sleeper request failed:', path, e && e.message);
+        logFailure('sleeper_failed', e);
         throw new HttpError(502, 'Couldn’t check this with Sleeper. Please try again in a minute.');
       }
       await new Promise(r => setTimeout(r, 300));

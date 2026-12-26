@@ -2287,19 +2287,23 @@
     var old = adminStatus.oldPicks;
     if (!old) return '';
     var out = '<div class="section-head"><h2>Picks From Before Manager Codes</h2></div><div class="card">' +
-      '<p style="font-size:12.5px;color:#66708a;margin:0;">Check these before importing. Anyone could submit picks back then.</p>';
+      '<p style="font-size:12.5px;color:#66708a;margin:0;">Check these before importing. Anyone could submit picks back then.</p>' +
+      '<p style="font-size:12.5px;margin:8px 0 0;">Deadline: ' + esc(old.deadline ? formatDeadline(old.deadline) : 'none') + '</p>';
     old.picks.forEach(function(p){
       out += '<div class="admin-row"><div class="admin-row-info"><div class="admin-row-name">' + esc(managerDisplayByOwner(p.ownerId)) + '</div>' +
-        '<div class="admin-row-picks">' + esc(p.playerIds.map(function(pid){ return playerInfo(pid).name; }).join(', ') || 'Keeping nobody') + ' (' + esc(p.status) + ')</div></div></div>';
+        '<div class="admin-row-picks">' + esc(p.playerIds.map(function(pid){ return playerInfo(pid).name; }).join(', ') || 'Keeping nobody') + ' (' + esc(p.status) + ', ' + p.earlierSubmissions + ' earlier)</div></div></div>';
     });
+    out += '<p class="mono" style="font-size:11px;overflow-wrap:anywhere;user-select:all;" id="oldChecksum">' + esc(old.checksum) + '</p>';
+    if (old.problems.length) return out + '<div class="player-reason" style="color:#e03040;">Can’t import: ' + esc(old.problems.join('. ')) + '.</div></div>';
     return out + '<button class="btn" id="importOldBtn">Import these picks</button></div>';
   }
 
   function importOldPicks(){
     adminError = '';
-    adminCall('import', { digest: adminStatus.oldPicks.digest }).then(function(record){
+    adminCall('import', { checksum: adminStatus.oldPicks.checksum }).then(function(record){
       picksData = record;
       adminStatus.oldPicks = null;
+      if (record.keptNewer.length || record.keptDeadline) adminError = 'Imported. Anything already set here was newer, so it was kept.';
       renderAdmin();
     }).catch(function(err){ adminFailed(err, 'Could not import the old picks.'); });
   }

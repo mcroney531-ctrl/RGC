@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { HttpError, handle, readBody, sleeperId } from '../lib/http.mjs';
-import { CODES_STORE, PICKS_STORE, openStore, preparePicks, publicEntry, readRecord, updateRecord, withHistory } from '../lib/store.mjs';
+import { openLeagues, preparePicks, publicEntry, readRecord, updateRecord, withHistory } from '../lib/store.mjs';
 import { checkCode } from '../lib/auth.mjs';
 import { MAX_KEEPERS, checkPicks } from '../lib/rules.mjs';
 
@@ -20,16 +20,18 @@ export default handle('POST', async (req, context) => {
   const playerIds = [...new Set(body.playerIds)];
   if (playerIds.length > MAX_KEEPERS) throw new HttpError(400, `You can keep at most ${MAX_KEEPERS} players`);
 
-  // The code is checked first, so nothing else runs for anyone without one.
-  checkCode(await readRecord(openStore(CODES_STORE, req, context), leagueId), leagueId, ownerId, body.code);
-
-  const store = openStore(PICKS_STORE, req, context);
-  checkDeadline(await readRecord(store, leagueId));
+  // Checked first, so nothing else runs for anyone without a valid code.
+  const store = openLeagues(req, context);
+  const allowed = (record) => {
+    checkCode(record, leagueId, ownerId, body.code);
+    checkDeadline(record);
+  };
+  allowed(await readRecord(store, leagueId));
   const managerLabel = await checkPicks(leagueId, ownerId, playerIds);
 
   const revision = randomUUID();
   return updateRecord(store, leagueId, (record) => {
-    checkDeadline(record); // again, in case it was set or passed meanwhile
+    allowed(record); // again, on exactly the record being replaced
     const { picks } = preparePicks(record, leagueId);
     picks[ownerId] = {
       managerLabel, playerIds, status: 'pending', submittedAt: new Date().toISOString(), reviewedAt: null, revision,

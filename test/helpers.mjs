@@ -43,13 +43,14 @@ export async function setup() {
     if (sleeper.down && sleeper.down(path)) return new Response('down', { status: 503 });
     return Object.hasOwn(sleeper.data, path) ? Response.json(sleeper.data[path]) : new Response('null', { status: 404 });
   };
-  const context = { site: { url: SITE } };
+  // What Netlify passes to the live deploy. Tests change it to act as a preview.
+  const context = { site: { url: SITE }, deploy: { context: 'production', published: true, id: 'live' } };
   const call = async (fn, method, path, body, headers = {}, origin = SITE) => {
     const res = await fn(new Request(origin + path, { method, headers, body: body === undefined ? undefined : typeof body === 'string' ? body : JSON.stringify(body) }), context);
     return { status: res.status, body: await res.json() };
   };
   const api = {
-    blobs, sleeper,
+    blobs, sleeper, context,
     get: (id = LEAGUE, origin) => call(picksGet, 'GET', '/api/keeper-picks-get?league=' + encodeURIComponent(id), undefined, {}, origin),
     submit: (ownerId, playerIds, code, extra = {}, origin) => call(submitFn, 'POST', '/api/keeper-picks-submit', { leagueId: LEAGUE, ownerId, playerIds, code, ...extra }, {}, origin),
     admin: (action, params = {}, token = TOKEN, origin) => call(adminFn, 'POST', '/api/keeper-admin', { leagueId: LEAGUE, action, ...params }, token === null ? {} : { Authorization: 'Bearer ' + token }, origin),

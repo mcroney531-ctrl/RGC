@@ -30,7 +30,7 @@ test('a Sleeper outage stops the submission instead of skipping the rule', async
   const codes = await a.codes();
   a.sleeper.down = (path) => path === `/league/${HISTORY}/transactions/3`;
   assert.equal((await a.submit(ANN, ['13'], codes[ANN])).status, 502);
-  assert.equal(a.saved(), null);
+  assert.deepEqual(a.saved().picks, {});
 });
 
 test('approval checks the rule again', async (t) => {

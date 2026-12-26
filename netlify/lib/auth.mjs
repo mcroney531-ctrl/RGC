@@ -1,5 +1,6 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { HttpError } from './http.mjs';
+import { logFailure } from './log.mjs';
 
 const sha256 = (text) => createHash('sha256').update(text).digest();
 
@@ -9,7 +10,7 @@ const sha256 = (text) => createHash('sha256').update(text).digest();
 export function requireAdmin(req) {
   const real = process.env.KEEPER_COMMISSIONER_TOKEN || '';
   if (real.length < 32) {
-    console.error('KEEPER_COMMISSIONER_TOKEN is missing or shorter than 32 characters; admin is off');
+    logFailure('admin_token_missing_or_short');
     throw new HttpError(401, 'Invalid admin token');
   }
   const match = /^Bearer (\S+)$/.exec(req.headers.get('authorization') || '');

@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { ANN, BOB, LEAGUE, SITE, TOKEN, setup } from './helpers.mjs';
+import { readFileSync, readdirSync } from 'node:fs';
 import { newCode } from '../netlify/lib/auth.mjs';
 
 async function app(t) { const a = await setup(); t.after(a.stop); return a; }
@@ -31,7 +32,7 @@ test('a manager needs their own code', async (t) => {
     assert.equal(res.body.needsCode, true);
   }
   assert.equal(a.sleeper.calls, 0, 'nothing else runs without a valid code');
-  assert.equal(a.saved(), null);
+  assert.deepEqual(a.saved().picks, {});
   assert.equal((await a.submit(ANN, ['11'], codes[ANN].toLowerCase().replace(/-/g, ' '))).status, 200, 'case and spacing are forgiven');
 });
 
@@ -101,7 +102,7 @@ test('IDs that could reach another storage address are refused', async (t) => {
   const codes = await a.codes();
   await a.submit(ANN, ['11'], codes[ANN]);
   const before = JSON.stringify([...a.blobs.entries]);
-  for (const id of ['', 'x/../../site:keeper-codes-v2/league-' + LEAGUE, '../' + LEAGUE, LEAGUE + '/..', LEAGUE + '?', '%2e%2e', '1'.repeat(26), '__proto__']) {
+  for (const id of ['', 'x/../../site:keeper-picks-v2/league-' + LEAGUE, '../' + LEAGUE, LEAGUE + '/..', LEAGUE + '?', '%2e%2e', '1'.repeat(26), '__proto__']) {
     assert.equal((await a.get(id)).status, 400);
     assert.equal((await a.submit(ANN, ['11'], codes[ANN], { leagueId: id })).status, 400);
     assert.equal((await a.submit(id, ['11'], codes[ANN])).status, 400);
@@ -110,16 +111,66 @@ test('IDs that could reach another storage address are refused', async (t) => {
   assert.equal(JSON.stringify([...a.blobs.entries]), before);
 });
 
-test('previews and old addresses use separate data', async (t) => {
+// Every way of reaching the app: public read, submit, and each admin action.
+const everyCall = (a, code, origin) => [
+  () => a.get(LEAGUE, origin), () => a.submit(ANN, ['12'], code, {}, origin),
+  ...[['status'], ['issue-codes', { ownerIds: [ANN], replace: true }], ['review', { ownerId: ANN, decision: 'reject', revision: 'x' }], ['deadline', { deadline: '2020-01-01' }], ['import', { checksum: 'x' }]]
+    .map(([action, params]) => () => a.admin(action, params, TOKEN, origin))
+];
+
+test('a deploy that is not the live one never touches storage, even with valid credentials', async (t) => {
   const a = await app(t);
+  a.blobs.write('keeper-picks', 'league-' + LEAGUE, { leagueId: LEAGUE, deadline: null, picks: { [BOB]: { managerLabel: 'real old pick' } } });
   const codes = await a.codes();
   await a.submit(ANN, ['11'], codes[ANN]);
-  const old = SITE.replace('https://', 'https://abc123--');
-  const live = JSON.stringify(a.saved());
-  assert.deepEqual((await a.get(LEAGUE, old)).body.picks, {});
-  assert.equal((await a.submit(ANN, ['12'], codes[ANN], {}, old)).status, 401);
-  assert.equal((await a.admin('deadline', { deadline: '2020-01-01' }, TOKEN, old)).status, 200);
-  assert.equal(JSON.stringify(a.saved()), live);
+  const stored = JSON.stringify([...a.blobs.entries]);
+  const live = a.context.deploy;
+  const cases = {
+    'deploy preview': { ...live, context: 'deploy-preview', published: false },
+    'branch deploy': { ...live, context: 'branch-deploy', published: false },
+    'preview claiming to be published': { ...live, context: 'deploy-preview' },
+    'replaced production deploy': { ...live, published: false },
+    'published not stated': { context: 'production' },
+    'nothing stated': undefined
+  };
+  a.blobs.requests.length = 0;
+  for (const [name, deploy] of Object.entries(cases)) {
+    a.context.deploy = deploy; // the request still uses the live site's hostname
+    for (const call of everyCall(a, codes[ANN])) {
+      const res = await call();
+      assert.equal(res.status, 403, name);
+      assert.doesNotMatch(JSON.stringify(res.body), /real old pick|Team Ann/);
+    }
+  }
+  a.context.deploy = live;
+  for (const origin of ['https://abc123--rgc.example', 'https://deploy-preview-1--rgc.example']) {
+    for (const call of everyCall(a, codes[ANN], origin)) assert.equal((await call()).status, 403, origin);
+  }
+  assert.equal(a.blobs.requests.length, 0, 'no storage request was made, for old or new picks');
+  assert.equal(JSON.stringify([...a.blobs.entries]), stored);
+  assert.equal((await a.get()).status, 200, 'the live deploy still works');
+});
+
+test('storage can only be opened through the live check', () => {
+  const root = new URL('../netlify/', import.meta.url);
+  const files = readdirSync(root, { recursive: true }).filter(f => f.endsWith('.mjs'));
+  assert.ok(files.length >= 8);
+  const users = files.filter(f => readFileSync(new URL(f, root), 'utf8').includes('@netlify/blobs\''));
+  assert.deepEqual(users.map(f => f.replace(/\\/g, '/')), ['lib/store.mjs']);
+  assert.equal(readFileSync(new URL('lib/store.mjs', root), 'utf8').match(/getStore\(/g).length, 1);
+});
+
+test('a separate site only ever uses its own storage', async (t) => {
+  const a = await app(t);
+  const real = process.env.NETLIFY_BLOBS_CONTEXT;
+  t.after(() => { process.env.NETLIFY_BLOBS_CONTEXT = real; });
+  const blobs = JSON.parse(Buffer.from(real, 'base64'));
+  process.env.NETLIFY_BLOBS_CONTEXT = Buffer.from(JSON.stringify({ ...blobs, siteID: 'test-site' })).toString('base64');
+  const codes = await a.codes();
+  await a.submit(ANN, ['11'], codes[ANN]);
+  await a.admin('status');
+  assert.ok(a.blobs.requests.length > 3);
+  assert.ok(a.blobs.requests.every(r => r.path.startsWith('/test-site/')));
 });
 
 test('bad requests are refused without details', async (t) => {

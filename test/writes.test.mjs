@@ -37,7 +37,7 @@ test('every write to a league record is conditional', async (t) => {
   await a.admin('review', { ownerId: ANN, decision: 'approve', revision: pick.body.revision });
   await a.admin('deadline', { deadline: '2999-01-01' });
   const puts = a.blobs.requests.filter(r => r.method === 'PUT');
-  assert.equal(puts.length, 4);
+  assert.equal(puts.length, 4); // codes, pick, approval, deadline
   for (const p of puts) assert.ok(p.ifMatch || p.ifNoneMatch, p.path);
 });
 
@@ -98,6 +98,54 @@ test('changing the deadline keeps a pick that lands at the same moment', async (
   assert.deepEqual(a.saved().picks[ANN].playerIds, ['11']);
 });
 
+const withoutCodes = (record) => JSON.stringify({ ...record, codes: null, writeId: null });
+
+test('a submission paused while its code is replaced is refused and changes nothing', async (t) => {
+  const a = await app(t);
+  const codes = await a.codes();
+  await a.submit(ANN, ['11'], codes[ANN]);
+
+  // Pause after the code was accepted, while waiting for Sleeper.
+  let resume;
+  a.sleeper.calls = 0;
+  a.sleeper.hold = new Promise(r => { resume = r; });
+  const paused = a.submit(ANN, ['12'], codes[ANN]);
+  while (a.sleeper.calls === 0) await new Promise(r => setTimeout(r, 5));
+
+  // Replace the code. (Its own Sleeper check mustn't wait for the pause.)
+  const held = a.sleeper.hold;
+  a.sleeper.hold = null;
+  const fresh = (await a.admin('issue-codes', { ownerIds: [ANN], replace: true })).body.issued[ANN];
+  const afterReplacing = JSON.stringify(a.saved());
+  a.sleeper.hold = held;
+
+  resume();
+  const res = await paused;
+  assert.equal(res.status, 401);
+  assert.equal(res.body.needsCode, true);
+  assert.equal(JSON.stringify(a.saved()), afterReplacing, 'the record was not modified');
+  assert.deepEqual(a.saved().picks[ANN].playerIds, ['11']);
+  assert.equal((await a.submit(ANN, ['12'], fresh)).status, 200, 'the new code works');
+});
+
+test('a code replaced at the very moment of saving still stops the old one', async (t) => {
+  const a = await app(t);
+  const codes = await a.codes();
+  await a.submit(ANN, ['11'], codes[ANN]);
+  const before = withoutCodes(a.saved());
+  interleave(a, () => a.admin('issue-codes', { ownerIds: [ANN], replace: true }));
+  assert.equal((await a.submit(ANN, ['12'], codes[ANN])).status, 401);
+  assert.equal(withoutCodes(a.saved()), before);
+});
+
+test('replacing one manager’s code does not disturb another’s submission', async (t) => {
+  const a = await app(t);
+  const codes = await a.codes();
+  interleave(a, () => a.admin('issue-codes', { ownerIds: [BOB], replace: true }));
+  assert.equal((await a.submit(ANN, ['11'], codes[ANN])).status, 200);
+  assert.equal((await a.submit(BOB, ['21'], codes[BOB])).status, 401);
+});
+
 test('a full league submitting and being approved at once loses nothing', async (t) => {
   const a = await app(t);
   const ids = Array.from({ length: 14 }, (_, i) => String(2001 + i));
@@ -140,6 +188,9 @@ test('it gives up with an error when storage keeps refusing', async (t) => {
   const a = await app(t);
   const codes = await a.codes();
   a.blobs.onPut = (path) => path === KEY ? 'fail' : null;
+  const real = Date.now;
+  let skipped = 0;
+  t.mock.method(Date, 'now', () => real() + (skipped += 1000)); // so the time limit passes quickly
   assert.equal((await a.submit(ANN, ['11'], codes[ANN])).status, 503);
-  assert.equal(a.saved(), null);
+  assert.deepEqual(a.saved().picks, {});
 });
