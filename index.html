@@ -787,7 +787,7 @@
     <div id="picksContent"></div>
   </div>
 
-  <!-- SCREEN: Admin (only reachable via ?admin=TOKEN) -->
+  <!-- SCREEN: Admin (opened from the About page or #admin; asks for the token) -->
   <div class="screen hidden" id="screen-admin">
     <div id="adminContent"></div>
   </div>
@@ -821,7 +821,11 @@
     </div>
     <div class="about-block">
       <h3>Data Source</h3>
-      <p>Everything is computed live, in your browser, from Sleeper's public API. No login, no accounts, no backend, no data stored anywhere except your browser's local session cache (to avoid re-downloading the ~10MB player database).</p>
+      <p>Everything is computed live, in your browser, from Sleeper's public API. No accounts. Keeper picks and their status are stored on this site and visible to everyone; submitting or changing them needs that manager's code.</p>
+    </div>
+    <div class="about-block">
+      <h3>Commissioner</h3>
+      <button class="switch-manager-link" id="openAdminBtn">Commissioner sign-in</button>
     </div>
     <div class="about-block">
       <h3>Diagnostics</h3>
@@ -921,12 +925,17 @@
   var diagnostics = {};       // debug counters, shown on the About screen
 
   // Keeper picks (backend-backed, via Netlify Functions + Blobs)
-  var adminToken = new URLSearchParams(window.location.search).get('admin') || ''; // gates admin actions server-side
+  var adminToken = '';        // typed in on the Admin screen; kept for this tab only and sent in a header, never in a link
+  var adminStatus = null;     // { managersWithCodes: [ownerId], oldPicks } - set once the token is accepted
+  var freshCodes = {};        // ownerId -> code, shown once after creating it
+  try { adminToken = sessionStorage.getItem('keeperAdminToken') || ''; } catch(e){}
+  var managerCode = '';       // this manager's code, remembered on this device once accepted
   var picksData = null;       // { leagueId, deadline, picks: { ownerId: {...} } }
   var myOwnerId = '';         // which manager this device has identified as (localStorage)
   var pendingSelection = [];  // player_ids currently checked in the picker, pre-submit
   var selectionSeededFor = null;
   var picksSubmitError = '';
+  var codeDraft = '';         // code being typed, kept across re-renders
   var adminError = '';
 
   // ============================================================
@@ -1033,7 +1042,16 @@
     return params.get('history') || '';
   }
 
-  function isAdminMode(){ return !!adminToken; }
+  function isAdminMode(){ return !!adminToken || window.location.hash === '#admin'; }
+
+  // Old admin links carried the token in the address. It isn't used any more;
+  // remove it so it doesn't linger in the address bar or get shared.
+  (function dropOldAdminParam(){
+    var url = new URL(window.location.href);
+    if (!url.searchParams.has('admin')) return;
+    url.searchParams.delete('admin');
+    window.history.replaceState(null, '', url.toString());
+  })();
 
   // ============================================================
   // KEEPER PICKS API
@@ -1041,7 +1059,12 @@
   function apiRequest(path, options){
     return fetch(path, options).then(function(r){
       return r.json().catch(function(){ return {}; }).then(function(data){
-        if (!r.ok) throw new Error(data.error || ('Request failed (HTTP ' + r.status + ')'));
+        if (!r.ok) {
+          var err = new Error(data.error || ('Request failed (HTTP ' + r.status + ')'));
+          err.status = r.status;
+          err.data = data;
+          throw err;
+        }
         return data;
       });
     });
@@ -1055,8 +1078,14 @@
     });
   }
 
+  // Adds player names to messages like "Players acquired by trade can't be kept".
+  function errorText(err, fallback){
+    var ids = (err.data && err.data.players) || [];
+    return (err.message || fallback) + (ids.length ? ': ' + ids.map(function(pid){ return playerInfo(pid).name; }).join(', ') : '');
+  }
+
   function loadPicksData(){
-    apiGet('/api/keeper-picks-get?league=' + encodeURIComponent(leagueId))
+    return apiGet('/api/keeper-picks-get?league=' + encodeURIComponent(leagueId))
       .then(function(data){
         picksData = data;
         if (currentTab === 'picks' && !currentManagerRosterId) renderPicks();
@@ -1701,13 +1730,19 @@
     setTab(btn.getAttribute('data-tab'));
   });
 
-  if (isAdminMode()) {
+  function showAdminTab(){
+    if (document.querySelector('[data-tab="admin"]')) return;
     var adminTabBtn = document.createElement('button');
     adminTabBtn.className = 'tab-btn';
     adminTabBtn.setAttribute('data-tab', 'admin');
     adminTabBtn.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2l8 4v6c0 5-3.5 8.5-8 10-4.5-1.5-8-5-8-10V6l8-4z"/></svg><span class="tab-label">Admin</span>';
     document.querySelector('.tabbar-side.right').appendChild(adminTabBtn);
   }
+  function openAdmin(){ showAdminTab(); setTab('admin'); }
+  if (isAdminMode()) showAdminTab();
+  if (window.location.hash === '#admin') currentTab = 'admin';
+  window.addEventListener('hashchange', function(){ if (window.location.hash === '#admin') openAdmin(); });
+  $('openAdminBtn').addEventListener('click', openAdmin);
 
   $('backBtn').addEventListener('click', goBack);
   $('homeBtn').addEventListener('click', goHome);
@@ -1820,7 +1855,7 @@
 
   function managerPickerHtml(){
     var html = '<div class="section-head"><h2>Who Are You?</h2></div>' +
-      '<p style="font-size:13px;color:#66708a;margin:-6px 0 14px;">Pick your team to submit or view your keeper picks. Remembered on this device only - no login.</p>';
+      '<p style="font-size:13px;color:#66708a;margin:-6px 0 14px;">Pick your team to submit or view your keeper picks. You’ll need your manager code to submit. Remembered on this device only.</p>';
     managers.forEach(function(m){
       html += '<div class="card manager-card" data-owner="' + esc(m.user_id) + '">' +
         avatarHtml(m) +
@@ -1864,7 +1899,7 @@
     var status = entry ? entry.status : 'none';
     var bannerTitle, bannerBody;
     if (status === 'approved') { bannerTitle = 'Approved'; bannerBody = 'Your keeper picks are locked in.'; }
-    else if (status === 'pending') { bannerTitle = 'Pending Approval'; bannerBody = 'Submitted - waiting on the commissioner to confirm it’s really you.'; }
+    else if (status === 'pending') { bannerTitle = 'Pending Approval'; bannerBody = 'Submitted - waiting on the commissioner to approve it.'; }
     else if (status === 'rejected') { bannerTitle = 'Rejected'; bannerBody = 'Your last submission was rejected. Adjust and resubmit.'; }
     else { bannerTitle = 'No Picks Submitted Yet'; bannerBody = 'Select up to 2 players below, then submit.'; }
 
@@ -1904,6 +1939,12 @@
     html += pickGroup('Keeper-Eligible (tap to select, max 2)', 'dot-green', groups.eligible, true);
     html += pickGroup('Edge Case (allowed - use judgement)', 'dot-gold', groups.edge, true);
     html += pickGroup('Not Keeper-Eligible', 'dot-red', groups.ineligible, false);
+
+    if (!managerCode && !deadlinePassed) {
+      html += '<div class="card"><div class="player-name">Your manager code</div>' +
+        '<p style="font-size:12.5px;color:#66708a;margin:4px 0 8px;">The commissioner sends you this. You only enter it once on each device.</p>' +
+        '<input class="text-input" id="managerCodeInput" placeholder="XXXX-XXXX-XXXX" aria-label="Your manager code" autocomplete="off" autocapitalize="characters" spellcheck="false" value="' + esc(codeDraft) + '"></div>';
+    }
 
     html += '<div class="pick-submit-wrap">' +
       '<button class="btn btn-block" id="submitPicksBtn"' + (deadlinePassed ? ' disabled' : '') + '>' +
@@ -1950,6 +1991,10 @@
     if (!myOwnerId) {
       try { myOwnerId = localStorage.getItem(storageKey) || ''; } catch(e){}
     }
+    managerCode = '';
+    if (myOwnerId) {
+      try { managerCode = localStorage.getItem(codeStorageKey()) || ''; } catch(e){}
+    }
 
     var html = '';
     if (!myOwnerId || !managersByOwner[myOwnerId]) {
@@ -1970,9 +2015,13 @@
         try { localStorage.setItem(storageKey, myOwnerId); } catch(e){}
         selectionSeededFor = null;
         picksSubmitError = '';
+        codeDraft = '';
         renderPicks();
       });
     });
+
+    var codeInput = $('managerCodeInput');
+    if (codeInput) codeInput.addEventListener('input', function(){ codeDraft = codeInput.value; });
 
     Array.prototype.forEach.call(container.querySelectorAll('[data-pick]'), function(row){
       row.addEventListener('click', function(){
@@ -1993,7 +2042,8 @@
 
     var switchBtn = $('switchManagerBtn');
     if (switchBtn) switchBtn.addEventListener('click', function(){
-      try { localStorage.removeItem(storageKey); } catch(e){}
+      try { localStorage.removeItem(storageKey); localStorage.removeItem(codeStorageKey()); } catch(e){}
+      codeDraft = '';
       myOwnerId = '';
       selectionSeededFor = null;
       picksSubmitError = '';
@@ -2001,18 +2051,33 @@
     });
   }
 
+  function codeStorageKey(){ return 'keeperTrackerManagerCode_' + leagueId + '_' + myOwnerId; }
+
   function submitMyPicks(){
     picksSubmitError = '';
+    var code = managerCode || codeDraft.trim();
+    if (!code) {
+      picksSubmitError = 'Enter your manager code first.';
+      renderPicks();
+      return;
+    }
     var submitBtn = $('submitPicksBtn');
     if (submitBtn) { submitBtn.disabled = true; submitBtn.textContent = 'Submitting...'; }
-    apiPost('/api/keeper-picks-submit', { leagueId: leagueId, ownerId: myOwnerId, playerIds: pendingSelection })
+    var ownerId = myOwnerId, codeKey = codeStorageKey();
+    apiPost('/api/keeper-picks-submit', { leagueId: leagueId, ownerId: ownerId, playerIds: pendingSelection, code: code })
       .then(function(entry){
+        try { localStorage.setItem(codeKey, code); } catch(e){}
+        codeDraft = code; // still works this visit if the browser won't store it
         if (!picksData) picksData = { leagueId: leagueId, deadline: null, picks: {} };
-        picksData.picks[myOwnerId] = entry;
+        picksData.picks[ownerId] = entry;
         renderPicks();
       })
       .catch(function(err){
-        picksSubmitError = err.message || 'Something went wrong submitting your picks.';
+        if (err.data && err.data.needsCode) {
+          try { localStorage.removeItem(codeKey); } catch(e){}
+          codeDraft = '';
+        }
+        picksSubmitError = errorText(err, 'Something went wrong submitting your picks.');
         renderPicks();
       });
   }
@@ -2027,14 +2092,35 @@
       return;
     }
 
-    var html = '<div class="admin-banner">Admin mode — approve/reject keeper picks and set the deadline. This link is private, don’t share it.</div>';
+    if (!adminStatus) {
+      if (adminToken && !adminChecking && !adminError) { adminSignIn(adminToken); }
+      container.innerHTML = adminChecking
+        ? '<div class="state-block"><div class="spinner"></div><p>Signing in...</p></div>'
+        : '<div class="section-head"><h2>Commissioner Sign-in</h2></div>' +
+          '<form class="card" id="adminSignInForm">' +
+            '<input type="text" name="username" value="commissioner" autocomplete="username" hidden>' +
+            '<input class="text-input" id="adminTokenInput" type="password" name="password" placeholder="Admin token" aria-label="Admin token" autocomplete="current-password">' +
+            '<button class="btn" type="submit">Sign in</button>' +
+            '<p style="font-size:12.5px;color:#66708a;margin:8px 0 0;">Kept until you close this tab.</p>' +
+            adminErrorHtml() +
+          '</form>';
+      var form = $('adminSignInForm');
+      if (form) form.addEventListener('submit', function(e){
+        e.preventDefault();
+        var token = $('adminTokenInput').value.trim();
+        if (token) adminSignIn(token);
+      });
+      return;
+    }
+
+    var html = '<div class="admin-banner">Admin mode — approve/reject keeper picks, set the deadline and create manager codes. ' +
+      '<button class="btn-sm" id="adminSignOutBtn">Sign out</button></div>' + adminErrorHtml();
 
     html += '<div class="section-head"><h2>Deadline</h2></div>';
     html += '<div class="card">' +
       '<input class="text-input" id="deadlineInput" type="datetime-local" value="' + esc(deadlineToInputValue(picksData && picksData.deadline)) + '">' +
       '<button class="btn" id="saveDeadlineBtn">Save Deadline</button> ' +
       '<button class="btn" id="clearDeadlineBtn" style="background:#66708a;">Clear</button>' +
-      (adminError ? '<div class="player-reason" style="color:#e03040;margin-top:8px;">' + esc(adminError) + '</div>' : '') +
     '</div>';
 
     if (!picksData) {
@@ -2054,6 +2140,8 @@
       else rejected.push(m);
     });
 
+    html += oldPicksHtml();
+
     function adminGroup(title, list, showActions){
       if (!list.length) return '';
       var out = '<div class="section-head"><h2>' + esc(title) + '</h2><span class="section-count mono">' + list.length + '</span></div>';
@@ -2068,8 +2156,8 @@
           '</div>' +
           (showActions ? (
             '<div class="admin-actions">' +
-              '<button class="btn-sm btn-approve" data-approve="' + esc(m.user_id) + '">Approve</button>' +
-              '<button class="btn-sm btn-reject" data-reject="' + esc(m.user_id) + '">Reject</button>' +
+              '<button class="btn-sm btn-approve" data-review="approve" data-owner-id="' + esc(m.user_id) + '" data-revision="' + esc(entry.revision) + '">Approve</button>' +
+              '<button class="btn-sm btn-reject" data-review="reject" data-owner-id="' + esc(m.user_id) + '" data-revision="' + esc(entry.revision) + '">Reject</button>' +
             '</div>'
           ) : '') +
         '</div>';
@@ -2082,6 +2170,7 @@
     html += adminGroup('Approved', approved, false);
     html += adminGroup('Rejected', rejected, false);
     html += adminGroup('Not Submitted Yet', notSubmitted, false);
+    html += managerCodesHtml();
 
     container.innerHTML = html;
     wireAdminHandlers();
@@ -2094,43 +2183,151 @@
     var clearBtn = $('clearDeadlineBtn');
     if (clearBtn) clearBtn.addEventListener('click', function(){ saveDeadline(''); });
 
-    Array.prototype.forEach.call(container.querySelectorAll('[data-approve]'), function(btn){
-      btn.addEventListener('click', function(){ reviewPick(btn.getAttribute('data-approve'), 'approve'); });
+    Array.prototype.forEach.call(container.querySelectorAll('[data-review]'), function(btn){
+      btn.addEventListener('click', function(){
+        reviewPick(btn.getAttribute('data-owner-id'), btn.getAttribute('data-review'), btn.getAttribute('data-revision'));
+      });
     });
-    Array.prototype.forEach.call(container.querySelectorAll('[data-reject]'), function(btn){
-      btn.addEventListener('click', function(){ reviewPick(btn.getAttribute('data-reject'), 'reject'); });
+    Array.prototype.forEach.call(container.querySelectorAll('[data-new-code]'), function(btn){
+      btn.addEventListener('click', function(){
+        var ownerId = btn.getAttribute('data-new-code');
+        var hasCode = adminStatus.managersWithCodes.indexOf(ownerId) !== -1;
+        if (hasCode && !window.confirm('Replace the code for ' + managerDisplayByOwner(ownerId) + '? The old one stops working.')) return;
+        issueCodes([ownerId], hasCode);
+      });
     });
+    var allBtn = $('issueMissingBtn');
+    if (allBtn) allBtn.addEventListener('click', function(){ issueCodes(managersWithoutCodes(), false); });
+    var importBtn = $('importOldBtn');
+    if (importBtn) importBtn.addEventListener('click', importOldPicks);
+    var outBtn = $('adminSignOutBtn');
+    if (outBtn) outBtn.addEventListener('click', function(){ adminSignOut(''); });
+  }
+
+  // ---- Admin requests: the token goes in a header, never in an address ----
+  var adminChecking = false;
+
+  function adminErrorHtml(){
+    return adminError ? '<div class="player-reason" style="color:#e03040;margin:8px 0;">' + esc(adminError) + '</div>' : '';
+  }
+
+  function adminCall(action, params){
+    return apiRequest('/api/keeper-admin', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + adminToken },
+      body: JSON.stringify(Object.assign({ action: action, leagueId: leagueId }, params || {}))
+    });
+  }
+
+  function adminSignIn(token){
+    adminToken = token;
+    adminError = '';
+    adminChecking = true;
+    if (currentTab === 'admin') renderAdmin();
+    adminCall('status').then(function(res){
+      adminChecking = false;
+      adminStatus = res;
+      try { sessionStorage.setItem('keeperAdminToken', token); } catch(e){}
+      renderAdmin();
+    }).catch(function(err){
+      adminChecking = false;
+      adminSignOut(err.status === 401 ? 'That token wasn’t accepted.' : (err.message || 'Could not sign in.'));
+    });
+  }
+
+  function adminSignOut(message){
+    adminToken = '';
+    adminStatus = null;
+    freshCodes = {};
+    adminError = message;
+    try { sessionStorage.removeItem('keeperAdminToken'); } catch(e){}
+    renderAdmin();
+  }
+
+  // On failure, reload the picks so the screen shows what's really saved.
+  function adminFailed(err, fallback){
+    if (err.status === 401) { adminSignOut('Please sign in again.'); return; }
+    adminError = errorText(err, fallback);
+    loadPicksData().then(renderAdmin);
+  }
+
+  function managersWithoutCodes(){
+    return managers.map(function(m){ return String(m.user_id); }).filter(function(id){
+      return /^\d+$/.test(id) && adminStatus.managersWithCodes.indexOf(id) === -1;
+    });
+  }
+
+  function managerCodesHtml(){
+    var out = '<div class="section-head"><h2>Manager Codes</h2></div>' +
+      '<p style="font-size:12.5px;color:#66708a;margin:-6px 0 10px;">Send each manager their own code privately. A code is shown only once; if one is lost, make a new one.</p>';
+    if (managersWithoutCodes().length) out += '<button class="btn" id="issueMissingBtn" style="margin-bottom:10px;">Create codes for everyone without one</button>';
+    out += '<div class="card">';
+    managers.forEach(function(m){
+      var id = String(m.user_id);
+      if (!/^\d+$/.test(id)) return;
+      var has = adminStatus.managersWithCodes.indexOf(id) !== -1;
+      out += '<div class="admin-row"><div class="admin-row-info">' +
+          '<div class="admin-row-name">' + esc(m.team_name || m.display_name) + '</div>' +
+          '<div class="admin-row-picks">' + (freshCodes[id] ? '<span class="mono" style="user-select:all;">' + esc(freshCodes[id]) + '</span>' : has ? 'Has a code' : 'No code yet') + '</div>' +
+        '</div><div class="admin-actions"><button class="btn-sm" data-new-code="' + esc(id) + '">' + (has ? 'Replace' : 'Create') + '</button></div></div>';
+    });
+    return out + '</div>';
+  }
+
+  function issueCodes(ownerIds, replace){
+    adminError = '';
+    adminCall('issue-codes', { ownerIds: ownerIds, replace: replace }).then(function(res){
+      Object.keys(res.issued).forEach(function(id){ freshCodes[id] = res.issued[id]; });
+      adminStatus.managersWithCodes = res.managersWithCodes;
+      renderAdmin();
+    }).catch(function(err){ adminFailed(err, 'Could not create codes.'); });
+  }
+
+  function oldPicksHtml(){
+    var old = adminStatus.oldPicks;
+    if (!old) return '';
+    var out = '<div class="section-head"><h2>Picks From Before Manager Codes</h2></div><div class="card">' +
+      '<p style="font-size:12.5px;color:#66708a;margin:0;">Check these before importing. Anyone could submit picks back then.</p>' +
+      '<p style="font-size:12.5px;margin:8px 0 0;">Deadline: ' + esc(old.deadline ? formatDeadline(old.deadline) : 'none') + '</p>';
+    old.picks.forEach(function(p){
+      out += '<div class="admin-row"><div class="admin-row-info"><div class="admin-row-name">' + esc(managerDisplayByOwner(p.ownerId)) + '</div>' +
+        '<div class="admin-row-picks">' + esc(p.playerIds.map(function(pid){ return playerInfo(pid).name; }).join(', ') || 'Keeping nobody') + ' (' + esc(p.status) + ', ' + p.earlierSubmissions + ' earlier)</div></div></div>';
+    });
+    out += '<p class="mono" style="font-size:11px;overflow-wrap:anywhere;user-select:all;" id="oldChecksum">' + esc(old.checksum) + '</p>';
+    if (old.problems.length) return out + '<div class="player-reason" style="color:#e03040;">Can’t import: ' + esc(old.problems.join('. ')) + '.</div></div>';
+    return out + '<button class="btn" id="importOldBtn">Import these picks</button></div>';
+  }
+
+  function importOldPicks(){
+    adminError = '';
+    adminCall('import', { checksum: adminStatus.oldPicks.checksum }).then(function(record){
+      picksData = record;
+      adminStatus.oldPicks = null;
+      if (record.keptNewer.length || record.keptDeadline) adminError = 'Imported. Anything already set here was newer, so it was kept.';
+      renderAdmin();
+    }).catch(function(err){ adminFailed(err, 'Could not import the old picks.'); });
   }
 
   function saveDeadline(inputValue){
     adminError = '';
-    var iso = inputValue ? new Date(inputValue).toISOString() : null;
-    apiPost('/api/keeper-admin-settings', { leagueId: leagueId, adminToken: adminToken, deadline: iso })
-      .then(function(res){
-        if (!picksData) picksData = { leagueId: leagueId, deadline: null, picks: {} };
-        picksData.deadline = res.deadline;
-        renderAdmin();
-      })
-      .catch(function(err){
-        adminError = err.message || 'Could not save deadline.';
-        renderAdmin();
-      });
+    adminCall('deadline', { deadline: inputValue ? new Date(inputValue).toISOString() : null }).then(function(res){
+      if (!picksData) picksData = { leagueId: leagueId, deadline: null, picks: {} };
+      picksData.deadline = res.deadline;
+      renderAdmin();
+    }).catch(function(err){ adminFailed(err, 'Could not save deadline.'); });
   }
 
-  function reviewPick(ownerId, action){
+  function reviewPick(ownerId, decision, revision){
     adminError = '';
-    apiPost('/api/keeper-picks-review', { leagueId: leagueId, ownerId: ownerId, action: action, adminToken: adminToken })
-      .then(function(entry){
-        if (!picksData) picksData = { leagueId: leagueId, deadline: null, picks: {} };
-        picksData.picks[ownerId] = entry;
-        renderAdmin();
-      })
-      .catch(function(err){
-        adminError = err.message || 'Could not update that submission.';
-        renderAdmin();
-      });
+    adminCall('review', { ownerId: ownerId, decision: decision, revision: revision }).then(function(entry){
+      picksData.picks[ownerId] = entry;
+      renderAdmin();
+    }).catch(function(err){ adminFailed(err, 'Could not update that submission.'); });
   }
 
+  // ============================================================
+  // OVERVIEW SCREEN
+  // ============================================================
   function renderOverview(){
     if (!managers.length) {
       $('overviewContent').innerHTML = '<div class="state-block"><h3>No managers found</h3><p>This league returned no rosters.</p></div>';
