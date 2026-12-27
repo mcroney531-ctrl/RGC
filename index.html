@@ -1899,7 +1899,7 @@
 
     var status = entry ? entry.status : 'none';
     var bannerTitle, bannerBody;
-    if (status === 'approved') { bannerTitle = 'Approved'; bannerBody = 'Your keeper picks are locked in.'; }
+    if (status === 'approved') { bannerTitle = 'Approved'; bannerBody = 'Your keeper picks are approved. Changes will require approval again.'; }
     else if (status === 'pending') { bannerTitle = 'Pending Approval'; bannerBody = 'Submitted - waiting on the commissioner to approve it.'; }
     else if (status === 'rejected') { bannerTitle = 'Rejected'; bannerBody = 'Your last submission was rejected. Adjust and resubmit.'; }
     else { bannerTitle = 'No Picks Submitted Yet'; bannerBody = 'Select up to 2 players below, then submit.'; }
