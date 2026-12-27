@@ -1,0 +1,11 @@
+{
+  "name": "keeper-tracker-layout-test",
+  "private": true,
+  "description": "Browser layout checks. Kept apart from the app so Netlify never installs a browser tool.",
+  "scripts": {
+    "test": "node --test submit-picks.test.mjs"
+  },
+  "devDependencies": {
+    "playwright": "1.63.0"
+  }
+}
