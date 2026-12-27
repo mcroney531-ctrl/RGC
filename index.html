@@ -582,7 +582,8 @@
   .pick-row.disabled{opacity:0.45;}
   .pick-submit-wrap{
     position:sticky;
-    bottom:60px;
+    /* Clears the raised Home button, which reaches above the tab bar. */
+    bottom:calc(100px + env(safe-area-inset-bottom, 0px));
     padding:10px 0 4px;
     background:linear-gradient(to top, #f5f2fb 70%, rgba(244,246,251,0));
   }
